@@ -561,9 +561,14 @@ namespace esphome
                                    { return x.value == value; });
           if (mode == supported->end())
           {
-            ESP_LOGW(TAG, "Unsupported alt_mode %d", value);
+            // The unit reports its alt mode with every status message. 0 means none, which needs no
+            // preset to be configured, and any other value is worth one warning, not one per message.
+            if (value != 0 && (!unsupported_alt_mode_.has_value() || unsupported_alt_mode_.value() != value))
+              ESP_LOGW(TAG, "Unsupported alt_mode %d", value);
+            unsupported_alt_mode_ = value;
             return;
           }
+          unsupported_alt_mode_.reset();
 
           climate->apply_altmode_from_device(*mode);
 
@@ -880,6 +885,7 @@ namespace esphome
       std::vector<AltModeDesc> alt_modes;
       optional<AltMode> sleep_wired_controller_;
       optional<AltMode> cur_alt_mode_;
+      optional<AltMode> unsupported_alt_mode_; // last reported alt mode that is not configured
       bool wired_sleep_unconfirmed_{false};
 
       Protocol *protocol{nullptr};
