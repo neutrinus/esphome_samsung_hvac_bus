@@ -158,8 +158,9 @@ samsung_ac:
       automatic_cleaning:
         name: "Kitchen automatic clean"
 
-      # NASA only: on while the unit asks for the filter to be cleaned (0x4027), like the filter
-      # icon on Samsung wired controllers. Cleared by filter_reset below.
+      # On while the unit asks for the filter to be cleaned, like the filter icon on Samsung wired
+      # controllers (NASA: 0x4027, cleared by filter_reset below; Non-NASA: a bit of Cmd20, cleared
+      # with the filter reset of the remote).
       filter_warning:
         name: "Kitchen filter warning"
 
