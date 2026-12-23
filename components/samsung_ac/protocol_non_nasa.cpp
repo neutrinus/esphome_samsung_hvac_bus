@@ -905,6 +905,8 @@ namespace esphome
             data[8] = !power ? (uint8_t)0xC0 : (uint8_t)0xF0;
             data[8] |= (individual ? 6U : 4U);
             data[9] = (uint8_t)0x21;
+            for (size_t i = 0; i < test_xor.size(); i++)
+                data[4 + i] ^= test_xor[i];
             data[12] = build_checksum(data);
 
             return data;
@@ -1052,6 +1054,38 @@ namespace esphome
         DecodeResult try_decode_non_nasa_packet(std::vector<uint8_t> &data)
         {
             return nonpacket_.decode(data);
+        }
+
+        bool queue_test_request(const std::string &dst, uint8_t byte4, uint8_t byte7, uint8_t byte9,
+                                uint8_t byte10, uint8_t byte11)
+        {
+            // Only for a unit whose state is known: an empty request would switch it off
+            if (last_command20s_.find(dst) == last_command20s_.end())
+            {
+                LOGW("Test: no state of unit %s yet, nothing sent", dst.c_str());
+                return false;
+            }
+            for (auto &queued : nonnasa_requests)
+            {
+                if (queued.request.dst == dst)
+                {
+                    LOGW("Test: a control message to %s is still under way, nothing sent", dst.c_str());
+                    return false;
+                }
+            }
+
+            NonNasaRequestQueueItem item = NonNasaRequestQueueItem();
+            item.request = NonNasaRequest::create(dst);
+            // Swing (byte 4 bits 4 to 0) and mode (byte 7 bits 2 to 0) stay as they are too
+            item.request.test_xor = {(uint8_t)(byte4 & 0xE0), 0, 0, (uint8_t)(byte7 & 0xF8), 0, byte9, byte10, byte11};
+            item.time = millis();
+            item.time_sent = 0;
+            item.retry_count = 0;
+            item.resend_count = 0;
+            nonnasa_requests.push_back(item);
+
+            LOGW("Test: queued %s", bytes_to_hex(item.request.encode()).c_str());
+            return true;
         }
 
         void send_requests(MessageTarget *target)
@@ -1519,6 +1553,9 @@ namespace esphome
                 }
                 else
                     req = NonNasaRequest::create(address);
+
+                // A normal command never carries the bits of a test message it is built on
+                req.test_xor.fill(0);
 
                 if (request.mode)
                     req.mode = mode_to_nonnasa_mode(request.mode.value());

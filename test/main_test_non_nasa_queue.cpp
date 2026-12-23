@@ -479,6 +479,57 @@ void test_resend_carries_merged_state()
     assert(resent[0] == second[0]);
 }
 
+// A test message repeats the state the unit reports, with bits flipped in the bytes that normal
+// control messages keep constant. The command after it must not carry those bits.
+void test_test_request()
+{
+    cout << "test_test_request" << endl;
+    DebugTarget target;
+    reset(target);
+    test_process_data(cmd20(23, true, NonNasaMode::Heat), target);
+
+    // A unit that has not reported its state: nothing is queued
+    assert(!queue_test_request("07", 0, 0, 0, 0x20, 0));
+    assert(nonnasa_requests.empty());
+
+    assert(queue_test_request("00", 0, 0, 0, 0x20, 0));
+    // One at a time
+    assert(!queue_test_request("00", 0x20, 0, 0, 0, 0));
+    auto frames = poll(target);
+    assert(frames.size() == 1);
+    auto b = hex_to_bytes(frames[0]);
+    // Swing off, room 25, 23 C with fan auto, heat, on, 21, and the test bit in byte 10
+    assert(b[4] == 0x1f && b[5] == 25 && b[6] == 23 && b[7] == 4 && b[8] == 0xf4 && b[9] == 0x21);
+    assert(b[10] == 0x20 && b[11] == 0);
+    assert(b[12] == checksum(b));
+
+    test_process_data(cmd54_for(frames[0]), target);
+    assert(nonnasa_requests.empty());
+
+    // A command right after it is built on the acknowledged message, without the test bit
+    advance(100);
+    publish(target, temp_request(24));
+    proto()->protocol_update(&target);
+    frames = poll(target);
+    assert(frames.size() == 1);
+    b = hex_to_bytes(frames[0]);
+    assert((b[6] & 31) == 24 && b[4] == 0x1f && b[9] == 0x21 && b[10] == 0 && b[11] == 0);
+    test_process_data(cmd54_for(frames[0]), target);
+
+    // Bits in bytes 4, 7, 9 and 11; swing, mode and power stay as they are
+    advance(60000);
+    test_process_data(cmd20(24, true, NonNasaMode::Heat), target);
+    assert(queue_test_request("00", 0x3f, 0x0f, 0x02, 0, 0x01));
+    frames = poll(target);
+    assert(frames.size() == 1);
+    b = hex_to_bytes(frames[0]);
+    assert(b[4] == 0x3f && b[7] == 0x0c && b[8] == 0xf4 && b[9] == 0x23 && b[10] == 0 && b[11] == 0x01);
+
+    // The unit's next status, unchanged, takes the message off the queue (backup acknowledgement)
+    test_process_data(cmd20(24, true, NonNasaMode::Heat), target);
+    assert(nonnasa_requests.empty());
+}
+
 int main(int argc, char *argv[])
 {
     at(1000);
@@ -495,6 +546,7 @@ int main(int argc, char *argv[])
     test_non_echo_ack_after_replace();
     test_intermediate_cmd20_keeps_acknowledged_fields();
     test_resend_carries_merged_state();
+    test_test_request();
     cout << "ALL NON NASA QUEUE TESTS PASSED" << endl;
     return 0;
 }

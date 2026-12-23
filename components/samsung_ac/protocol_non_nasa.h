@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <list>
 #include <vector>
 #include <map>
@@ -248,6 +249,9 @@ namespace esphome
             bool power = false;
             NonNasaWindDirection wind_direction = NonNasaWindDirection::Stop;
 
+            // Test only: XORed into data bytes 4 to 11 of the encoded message (see queue_test_request)
+            std::array<uint8_t, 8> test_xor{};
+
             std::vector<uint8_t> encode();
             std::string to_string();
 
@@ -266,6 +270,14 @@ namespace esphome
         extern std::list<NonNasaRequestQueueItem> nonnasa_requests;
         extern bool controller_registered;
         extern bool indoor_unit_awake;
+
+        // Test only: sends the state that a unit reports once more, as a normal control message with
+        // the given bits flipped in bytes 4, 7, 9, 10 and 11. The fields that are understood cannot
+        // be changed this way: swing (byte 4 bits 4 to 0), room temperature (5), set temperature
+        // with fan (6), mode (byte 7 bits 2 to 0) and power with the lock of the remote (8).
+        // Returns false when nothing was queued.
+        bool queue_test_request(const std::string &dst, uint8_t byte4, uint8_t byte7, uint8_t byte9,
+                                uint8_t byte10, uint8_t byte11);
 
         NonNasaWindDirection swingmode_to_wind_direction(SwingMode swing);
         uint8_t encode_request_wind_direction(NonNasaWindDirection wind_dir);
