@@ -69,6 +69,25 @@ namespace esphome
             NonNasaWindDirection wind_direction = NonNasaWindDirection::Stop;
 
             bool power = false;
+            bool filter_warning = false; // the unit asks for its filter to be cleaned
+
+            std::string to_string();
+        };
+
+        struct NonNasaCommand23 // from indoor unit
+        {
+            bool windfree = false; // WindFree is active
+            bool quiet = false;    // Quiet (the Comfort option of the remote sets it too)
+            bool fast = false;     // Fast
+
+            std::string to_string();
+        };
+
+        struct NonNasaCommand2F // from indoor unit
+        {
+            float room_temp = 0; // degrees Celsius, resolution 0.1
+            float pipe_in = 0;
+            float pipe_out = 0;
 
             std::string to_string();
         };
@@ -171,6 +190,8 @@ namespace esphome
         enum class NonNasaCommand : uint8_t
         {
             Cmd20 = 0x20,
+            Cmd23 = 0x23,
+            Cmd2F = 0x2f,
             Cmd54 = 0x54,
             Cmd8D = 0x8d,
             CmdA5 = 0xa5,
@@ -197,6 +218,8 @@ namespace esphome
             union
             {
                 NonNasaCommand20 command20;
+                NonNasaCommand23 command23;
+                NonNasaCommand2F command2F;
                 NonNasaCommandRaw command54; // Control message ack
                 NonNasaCommand8D command8D;
                 NonNasaCommandA5 commandA5;

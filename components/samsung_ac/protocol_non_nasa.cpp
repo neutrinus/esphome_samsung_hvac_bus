@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <map>
+#include <set>
 #include <cmath>
 #include <string>
 #include <inttypes.h>
@@ -67,6 +68,18 @@ namespace esphome
         };
 
         std::map<std::string, CumulativeEnergyTracker> cumulative_energy_trackers_;
+
+        // Alt mode (preset) of each indoor unit as last reported in Cmd23. The values are the default
+        // preset values of the configuration (quiet 2, fast 3, windfree 9), 0 is no preset.
+        const AltMode ALT_MODE_NONE = 0;
+        const AltMode ALT_MODE_QUIET = 2;
+        const AltMode ALT_MODE_FAST = 3;
+        const AltMode ALT_MODE_WINDFREE = 9;
+        std::map<std::string, AltMode> last_altmodes_;
+
+        // Indoor units that send Cmd2F. Their room and pipe temperatures are published from it
+        // (0.1 degree) and no longer from Cmd20 (whole degrees), so the values don't jump between both.
+        std::set<std::string> cmd2f_sources_;
 
         // Which outdoor unit sends which power message. Some units send Cmd8D, others (seen on an
         // AJ080RCJ4EG multi-split) never do and send CmdA5 and CmdF3 instead. Power and energy are
@@ -383,6 +396,24 @@ namespace esphome
             return str;
         }
 
+        std::string NonNasaCommand23::to_string()
+        {
+            std::string str;
+            str += "windfree:" + std::to_string(windfree ? 1 : 0) + "; ";
+            str += "quiet:" + std::to_string(quiet ? 1 : 0) + "; ";
+            str += "fast:" + std::to_string(fast ? 1 : 0);
+            return str;
+        }
+
+        std::string NonNasaCommand2F::to_string()
+        {
+            std::string str;
+            str += "room_temp:" + std::to_string(room_temp) + "; ";
+            str += "pipe_in:" + std::to_string(pipe_in) + "; ";
+            str += "pipe_out:" + std::to_string(pipe_out);
+            return str;
+        }
+
         std::string NonNasaCommandC0::to_string()
         {
             std::string str;
@@ -468,6 +499,16 @@ namespace esphome
             case NonNasaCommand::Cmd20:
             {
                 str += "command20:{" + command20.to_string() + "}";
+                break;
+            }
+            case NonNasaCommand::Cmd23:
+            {
+                str += "command23:{" + command23.to_string() + "}";
+                break;
+            }
+            case NonNasaCommand::Cmd2F:
+            {
+                str += "command2F:{" + command2F.to_string() + "}";
                 break;
             }
             case NonNasaCommand::CmdC0:
@@ -565,11 +606,32 @@ namespace esphome
                 command20.fanspeed = (NonNasaFanspeed)((data[7] & 0b00000111));
                 command20.mode = (NonNasaMode)(data[8] & 0b00111111);
                 command20.power = data[8] & 0b10000000;
+                // Inferred from logs of AR09RXWXCWKNEU units: set on units that show the filter sign,
+                // cleared by "filter reset" on the remote. The wired remote protocol has the same bit.
+                command20.filter_warning = data[9] & 0b00010000;
                 command20.pipe_out = Temperature::decode(data[11]);
 
                 if (command20.wind_direction == (NonNasaWindDirection)0)
                     command20.wind_direction = NonNasaWindDirection::Stop;
 
+                return {DecodeResultType::Processed, 14};
+
+            case NonNasaCommand::Cmd23:
+                // Inferred from logs of AR09RXWXCWKNEU units while the options were switched with the
+                // remote. The bits follow the remote within about 10 seconds.
+                command23.windfree = data[4] & 0b00010000;
+                command23.quiet = data[4] & 0b00100000;
+                command23.fast = (data[4] & 0b00000011) == 0b00000011;
+                return {DecodeResultType::Processed, 14};
+
+            case NonNasaCommand::Cmd2F:
+                // Inferred from logs of AR09RXWXCWKNEU units: signed 16 bit values in 0.1 degrees
+                // Celsius. Bytes 6-7, 8-9 and 10-11 follow the room, pipe in and pipe out
+                // temperatures of Cmd20. Bytes 4-5 are the target the unit itself works with (the
+                // set temperature plus an offset while heating) and are not used.
+                command2F.room_temp = (float)(int16_t)((data[6] << 8) | data[7]) / 10;
+                command2F.pipe_in = (float)(int16_t)((data[8] << 8) | data[9]) / 10;
+                command2F.pipe_out = (float)(int16_t)((data[10] << 8) | data[11]) / 10;
                 return {DecodeResultType::Processed, 14};
 
             case NonNasaCommand::CmdC0:
@@ -1055,10 +1117,19 @@ namespace esphome
                 // These are sensor readings and should always be published, regardless of pending control messages
                 // Compare to CmdC0 and Cmd8D handlers which explicitly do not check for pending control messages
                 // Cast to int8_t first to preserve sign (uint8_t wraps negative values), then to float
-                float pipe_in_temp = nonpacket_.command20.pipe_in.to_celsius();
-                float pipe_out_temp = nonpacket_.command20.pipe_out.to_celsius();
-                target->set_indoor_eva_in_temperature(nonpacket_.src, pipe_in_temp);
-                target->set_indoor_eva_out_temperature(nonpacket_.src, pipe_out_temp);
+                // Units that send Cmd2F report these temperatures there with a finer resolution
+                const bool has_cmd2f = cmd2f_sources_.count(nonpacket_.src) > 0;
+                if (!has_cmd2f)
+                {
+                    float pipe_in_temp = nonpacket_.command20.pipe_in.to_celsius();
+                    float pipe_out_temp = nonpacket_.command20.pipe_out.to_celsius();
+                    target->set_indoor_eva_in_temperature(nonpacket_.src, pipe_in_temp);
+                    target->set_indoor_eva_out_temperature(nonpacket_.src, pipe_out_temp);
+                }
+
+                // Filter warning, published under the message number of the NASA filter warning so
+                // that the filter_warning binary sensor serves both protocols
+                target->set_custom_sensor(nonpacket_.src, 0x4027, nonpacket_.command20.filter_warning ? 1.0f : 0.0f);
 
                 if (!pending_control_message)
                 {
@@ -1068,7 +1139,8 @@ namespace esphome
                     target->set_water_outlet_target(nonpacket_.src, false);
                     // TODO
                     target->set_target_water_temperature(nonpacket_.src, false);
-                    target->set_room_temperature(nonpacket_.src, nonpacket_.command20.room_temp.to_celsius());
+                    if (!has_cmd2f)
+                        target->set_room_temperature(nonpacket_.src, nonpacket_.command20.room_temp.to_celsius());
                     target->set_power(nonpacket_.src, nonpacket_.command20.power);
                     // TODO
                     target->set_water_heater_power(nonpacket_.src, false);
@@ -1076,8 +1148,11 @@ namespace esphome
                     // TODO
                     target->set_water_heater_mode(nonpacket_.src, nonnasa_water_heater_mode_to_mode(-0));
                     target->set_fanmode(nonpacket_.src, nonnasa_fanspeed_to_fanmode(nonpacket_.command20.fanspeed));
-                    // TODO
-                    target->set_altmode(nonpacket_.src, 0);
+                    // The alt mode is not part of Cmd20, it comes with Cmd23
+                    {
+                        auto altmode = last_altmodes_.find(nonpacket_.src);
+                        target->set_altmode(nonpacket_.src, altmode == last_altmodes_.end() ? ALT_MODE_NONE : altmode->second);
+                    }
                     // Cmd20 swing decode: converting wind_direction to vertical/horizontal booleans
                     target->set_swing_horizontal(nonpacket_.src,
                                                  (nonpacket_.command20.wind_direction == NonNasaWindDirection::Horizontal) ||
@@ -1086,6 +1161,30 @@ namespace esphome
                                                (nonpacket_.command20.wind_direction == NonNasaWindDirection::Vertical) ||
                                                    (nonpacket_.command20.wind_direction == NonNasaWindDirection::FourWay));
                 }
+            }
+            else if (nonpacket_.cmd == NonNasaCommand::Cmd23)
+            {
+                // Cmd23 comes from an indoor unit and tells which option is active. Read only: no
+                // control message is known that sets these options. Only one alt mode can be shown,
+                // WindFree wins over Quiet, Quiet over Fast.
+                AltMode altmode = ALT_MODE_NONE;
+                if (nonpacket_.command23.windfree)
+                    altmode = ALT_MODE_WINDFREE;
+                else if (nonpacket_.command23.quiet)
+                    altmode = ALT_MODE_QUIET;
+                else if (nonpacket_.command23.fast)
+                    altmode = ALT_MODE_FAST;
+                last_altmodes_[nonpacket_.src] = altmode;
+                target->set_altmode(nonpacket_.src, altmode);
+            }
+            else if (nonpacket_.cmd == NonNasaCommand::Cmd2F)
+            {
+                // Cmd2F comes from an indoor unit and repeats the temperatures of Cmd20 in 0.1 degrees.
+                // Sensor readings, published regardless of pending control messages.
+                cmd2f_sources_.insert(nonpacket_.src);
+                target->set_room_temperature(nonpacket_.src, nonpacket_.command2F.room_temp);
+                target->set_indoor_eva_in_temperature(nonpacket_.src, nonpacket_.command2F.pipe_in);
+                target->set_indoor_eva_out_temperature(nonpacket_.src, nonpacket_.command2F.pipe_out);
             }
             else if (nonpacket_.cmd == NonNasaCommand::CmdC0)
             {
