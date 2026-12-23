@@ -41,3 +41,16 @@ capabilities:
 - A preset that the unit reports but that is not enabled for the device is shown as no preset, without a warning.
 - Only one preset can be shown: WindFree wins over Quiet, Quiet over Fast. The remote's Comfort option sets the same bit as Quiet.
 - If the unit stops sending message `23` for 60 seconds, the preset is cleared.
+### Power and energy on NonNASA units
+
+NonNASA outdoor units report their power in different messages, and some do not report it at all. The source is chosen with `non_nasa_power_source` (default `auto`):
+
+| Source | What it is |
+|---|---|
+| `cmd8d` | The power message of units that send one. |
+| `cmda5` | The unit's own input power in W, renewed once a minute (seen on an AJ080RCJ4EG multi-split, which never sends `8d`). |
+| `cmdf3` | **An estimate**: the inverter current of message `f3` times `non_nasa_mains_voltage` (default 230 V). |
+
+- With `auto` the first of `cmd8d`, `cmda5`, `cmdf3` that the unit sends is used. If that message stops for 3 minutes, the next one takes over; energy keeps counting on the same counter, so nothing is counted twice.
+- The `cmdf3` figure is not a measured power. On the AJ080RCJ4EG it matched the unit's own `cmda5` figure within 10 %, but it ignores the power factor and has not been checked against an external meter. Compare it with a meter before you rely on it.
+- Some units (seen on a single split with an AR12RXWXCWKNEU indoor unit) send an `8d` that holds the indoor unit's state instead of power, no `a5`, and no voltage in `f3`. `auto` cannot tell that, because `8d` keeps coming: set `non_nasa_power_source: cmdf3` for such a unit.
