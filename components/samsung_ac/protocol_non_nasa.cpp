@@ -2,7 +2,6 @@
 #include <algorithm>
 #include <array>
 #include <map>
-#include <set>
 #include <cmath>
 #include <string>
 #include <inttypes.h>
@@ -77,9 +76,41 @@ namespace esphome
         const AltMode ALT_MODE_WINDFREE = 9;
         std::map<std::string, AltMode> last_altmodes_;
 
-        // Indoor units that send Cmd2F. Their room and pipe temperatures are published from it
-        // (0.1 degree) and no longer from Cmd20 (whole degrees), so the values don't jump between both.
-        std::set<std::string> cmd2f_sources_;
+        // When each indoor unit last sent a valid room, pipe in and pipe out temperature in Cmd2F.
+        // While such a value is fresh it is the one published (0.1 degree) and Cmd20 (whole degrees)
+        // leaves it alone, so the values don't jump between both. A value that Cmd2F has not renewed
+        // for CMD2F_TIMEOUT_MS comes from Cmd20 again. The units seen so far send Cmd2F every 14 s.
+        struct Cmd2FSeen
+        {
+            uint32_t at[3] = {0, 0, 0};
+            bool seen[3] = {false, false, false};
+        };
+        enum Cmd2FValue
+        {
+            CMD2F_ROOM = 0,
+            CMD2F_PIPE_IN = 1,
+            CMD2F_PIPE_OUT = 2
+        };
+        const uint32_t CMD2F_TIMEOUT_MS = 60000;
+        // Outside this range a Cmd2F value is not a temperature (fe0c, -50.0, marks a missing sensor
+        // in other messages of this protocol) and is not published.
+        const float CMD2F_MIN_TEMP = -40.0f;
+        const float CMD2F_MAX_TEMP = 100.0f;
+        std::map<std::string, Cmd2FSeen> cmd2f_seen_;
+
+        static bool cmd2f_valid(float temp)
+        {
+            return temp >= CMD2F_MIN_TEMP && temp <= CMD2F_MAX_TEMP;
+        }
+
+        // True while Cmd2F of this unit keeps that value up to date (unsigned difference: safe across
+        // the millis() wraparound)
+        static bool cmd2f_fresh(const std::string &address, Cmd2FValue value, uint32_t now)
+        {
+            auto it = cmd2f_seen_.find(address);
+            return it != cmd2f_seen_.end() && it->second.seen[value] &&
+                   (uint32_t)(now - it->second.at[value]) < CMD2F_TIMEOUT_MS;
+        }
 
         // Which outdoor unit sends which power message. Some units send Cmd8D, others (seen on an
         // AJ080RCJ4EG multi-split) never do and send CmdA5 and CmdF3 instead. Power and energy are
@@ -1118,14 +1149,11 @@ namespace esphome
                 // Compare to CmdC0 and Cmd8D handlers which explicitly do not check for pending control messages
                 // Cast to int8_t first to preserve sign (uint8_t wraps negative values), then to float
                 // Units that send Cmd2F report these temperatures there with a finer resolution
-                const bool has_cmd2f = cmd2f_sources_.count(nonpacket_.src) > 0;
-                if (!has_cmd2f)
-                {
-                    float pipe_in_temp = nonpacket_.command20.pipe_in.to_celsius();
-                    float pipe_out_temp = nonpacket_.command20.pipe_out.to_celsius();
-                    target->set_indoor_eva_in_temperature(nonpacket_.src, pipe_in_temp);
-                    target->set_indoor_eva_out_temperature(nonpacket_.src, pipe_out_temp);
-                }
+                const uint32_t cmd20_now = millis();
+                if (!cmd2f_fresh(nonpacket_.src, CMD2F_PIPE_IN, cmd20_now))
+                    target->set_indoor_eva_in_temperature(nonpacket_.src, nonpacket_.command20.pipe_in.to_celsius());
+                if (!cmd2f_fresh(nonpacket_.src, CMD2F_PIPE_OUT, cmd20_now))
+                    target->set_indoor_eva_out_temperature(nonpacket_.src, nonpacket_.command20.pipe_out.to_celsius());
 
                 // Filter warning, published under the message number of the NASA filter warning so
                 // that the filter_warning binary sensor serves both protocols
@@ -1139,7 +1167,7 @@ namespace esphome
                     target->set_water_outlet_target(nonpacket_.src, false);
                     // TODO
                     target->set_target_water_temperature(nonpacket_.src, false);
-                    if (!has_cmd2f)
+                    if (!cmd2f_fresh(nonpacket_.src, CMD2F_ROOM, cmd20_now))
                         target->set_room_temperature(nonpacket_.src, nonpacket_.command20.room_temp.to_celsius());
                     target->set_power(nonpacket_.src, nonpacket_.command20.power);
                     // TODO
@@ -1180,11 +1208,29 @@ namespace esphome
             else if (nonpacket_.cmd == NonNasaCommand::Cmd2F)
             {
                 // Cmd2F comes from an indoor unit and repeats the temperatures of Cmd20 in 0.1 degrees.
-                // Sensor readings, published regardless of pending control messages.
-                cmd2f_sources_.insert(nonpacket_.src);
-                target->set_room_temperature(nonpacket_.src, nonpacket_.command2F.room_temp);
-                target->set_indoor_eva_in_temperature(nonpacket_.src, nonpacket_.command2F.pipe_in);
-                target->set_indoor_eva_out_temperature(nonpacket_.src, nonpacket_.command2F.pipe_out);
+                // Sensor readings, published regardless of pending control messages. A value outside
+                // the valid range is skipped; Cmd20 takes that value over once the last valid one is
+                // older than the timeout.
+                const uint32_t now = millis();
+                Cmd2FSeen &seen = cmd2f_seen_[nonpacket_.src];
+                if (cmd2f_valid(nonpacket_.command2F.room_temp))
+                {
+                    seen.at[CMD2F_ROOM] = now;
+                    seen.seen[CMD2F_ROOM] = true;
+                    target->set_room_temperature(nonpacket_.src, nonpacket_.command2F.room_temp);
+                }
+                if (cmd2f_valid(nonpacket_.command2F.pipe_in))
+                {
+                    seen.at[CMD2F_PIPE_IN] = now;
+                    seen.seen[CMD2F_PIPE_IN] = true;
+                    target->set_indoor_eva_in_temperature(nonpacket_.src, nonpacket_.command2F.pipe_in);
+                }
+                if (cmd2f_valid(nonpacket_.command2F.pipe_out))
+                {
+                    seen.at[CMD2F_PIPE_OUT] = now;
+                    seen.seen[CMD2F_PIPE_OUT] = true;
+                    target->set_indoor_eva_out_temperature(nonpacket_.src, nonpacket_.command2F.pipe_out);
+                }
             }
             else if (nonpacket_.cmd == NonNasaCommand::CmdC0)
             {
