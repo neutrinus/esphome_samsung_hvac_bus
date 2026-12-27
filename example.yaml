@@ -177,8 +177,8 @@ samsung_ac:
         name: "Kitchen automatic clean"
 
       # On while the unit asks for the filter to be cleaned, like the filter icon on Samsung wired
-      # controllers (NASA: 0x4027, cleared by filter_reset below; Non-NASA: a bit of Cmd20, cleared
-      # with the filter reset of the remote).
+      # controllers (NASA: 0x4027; Non-NASA: a bit of Cmd20). Cleared by filter_reset below or with
+      # the filter reset of the remote.
       filter_warning:
         name: "Kitchen filter warning"
 
@@ -186,7 +186,8 @@ samsung_ac:
       defrosting:
         name: "Kitchen defrosting"
 
-      # NASA only: momentary action that sends the filter-clean reset command (0x4025).
+      # Momentary action that resets the filter counter and the filter warning (NASA: 0x4025;
+      # Non-NASA: bit 0x20 of byte 7 of the B0 control message, sent with the unit's current state).
       filter_reset:
         name: "Kitchen reset filter"
 
