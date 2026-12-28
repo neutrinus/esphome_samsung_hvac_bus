@@ -36,6 +36,7 @@ static void reset(uint32_t now)
 {
     non_nasa_power_source = NonNasaPowerSource::Auto;
     non_nasa_mains_voltage = 230.0f;
+    non_nasa_mains_voltage_auto = false;
     esphome::test_millis_value = now;
 }
 
@@ -240,6 +241,43 @@ static void test_forced_f3()
     assert(near(target.last_set_outdoor_instantaneous_power_value, 1609.0f));
 }
 
+// non_nasa_mains_voltage: auto takes the mains voltage from the DC link voltage
+static void test_mains_voltage_from_dc_link()
+{
+    cout << "test_mains_voltage_from_dc_link" << endl;
+    DebugTarget target;
+    reset(1000);
+    non_nasa_mains_voltage_auto = true;
+
+    // Multi split d0: 6.7 A, DC link 318 V in CmdF3. Running, so the mains is 318 / 1.30 = 244.6 V
+    test_process_data(f3(0xd0), target);
+    assert(near(target.last_custom_sensor_values["d0/62448"], 318.0f / 1.30f)); // 0xF3F0
+    assert(near(target.last_set_outdoor_instantaneous_power_value, 6.7f * 318.0f / 1.30f));
+
+    // Single split d1: no voltage in CmdF3 (logged frame, 2.2 A), so the configured 230 V counts ...
+    const string f3_single = frame(0xd1, 0x00, 0xf3, {0x4e, 0x1e, 0x02, 0x30, 0x16, 0x00, 0x00, 0x00});
+    test_process_data(f3_single, target);
+    assert(target.last_custom_sensor_values.count("d1/62448") == 0);
+    assert(near(target.last_set_outdoor_instantaneous_power_value, 2.2f * 230.0f * 0.72f));
+    // ... until CmdF4 brings the DC link: 0xa2 = 324 V, 249.2 V mains while running
+    test_process_data(frame(0xd1, 0x00, 0xf4, {0x3d, 0x00, 0xa2, 0, 0, 0, 0, 0}), target);
+    test_process_data(f3_single, target);
+    assert(near(target.last_custom_sensor_values["d1/62448"], 324.0f / 1.30f));
+    assert(near(target.last_set_outdoor_instantaneous_power_value, 2.2f * 324.0f / 1.30f * 0.72f));
+
+    // A reading far from the last one moves the estimate slowly: after 30 s a tenth of the way
+    esphome::test_millis_value += 30000;
+    test_process_data(frame(0xd1, 0x00, 0xf4, {0x3d, 0x00, 0xac, 0, 0, 0, 0, 0}), target); // 344 V
+    test_process_data(f3_single, target);
+    const float expected = 324.0f / 1.30f + (344.0f - 324.0f) / 1.30f * 0.1f;
+    assert(near(target.last_custom_sensor_values["d1/62448"], expected));
+
+    // Without the option the configured voltage counts, whatever the DC link says
+    non_nasa_mains_voltage_auto = false;
+    test_process_data(f3_single, target);
+    assert(near(target.last_set_outdoor_instantaneous_power_value, 2.2f * 230.0f * 0.72f));
+}
+
 int main()
 {
     test_f3_alone();
@@ -249,5 +287,6 @@ int main()
     test_8d_without_power();
     test_f3_low_load();
     test_forced_f3();
+    test_mains_voltage_from_dc_link();
     cout << "all Non-NASA power tests passed" << endl;
 }
