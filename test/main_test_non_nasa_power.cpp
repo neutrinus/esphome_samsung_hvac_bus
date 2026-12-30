@@ -593,8 +593,60 @@ static void test_mains_voltage_from_dc_link()
     assert(near(target.last_set_outdoor_instantaneous_power_value, 2.2f * 230.0f * 0.72f));
 }
 
+static bool suggested(const string &part)
+{
+    for (const auto &suggestion : non_nasa_suggestions())
+    {
+        if (suggestion.find(part) != string::npos)
+            return true;
+    }
+    return false;
+}
+
+// Options that are off are suggested once the bus shows what they need
+static void test_suggestions()
+{
+    cout << "test_suggestions" << endl;
+    DebugTarget target;
+    reset(1000);
+    non_nasa_energy_counter = false;
+    non_nasa_mains_voltage_auto = false;
+    non_nasa_power_split = NonNasaPowerSplit::Off;
+
+    // Outdoor unit d8 estimates its power from CmdF3 and its DC link reads 318 V
+    assert(!suggested("Outdoor unit d8"));
+    test_process_data(f3(0xd8), target);
+    assert(suggested("Outdoor unit d8: the mains voltage reads about 245 V, the power estimate uses 230 V"));
+    non_nasa_mains_voltage_auto = true;
+    assert(!suggested("Outdoor unit d8: the mains voltage"));
+    non_nasa_mains_voltage_auto = false;
+    // A unit that reports its own power (CmdA5) has no use for the mains voltage
+    test_process_data(f3(0xd9), target);
+    assert(suggested("Outdoor unit d9: the mains voltage"));
+    test_process_data(a5(0xd9), target);
+    assert(!suggested("Outdoor unit d9: the mains voltage"));
+
+    // A counter that goes up is suggested, one that stands still is not
+    test_process_data(frame(0xd8, 0x00, 0xc5, {0x00, 0x00, 0x05, 0, 0, 0, 0, 0}), target);
+    assert(!suggested("Outdoor unit d8 counts its own energy"));
+    test_process_data(frame(0xd8, 0x00, 0xc5, {0x00, 0x00, 0x06, 0, 0, 0, 0, 0}), target);
+    assert(suggested("Outdoor unit d8 counts its own energy"));
+    non_nasa_energy_counter = true;
+    assert(!suggested("counts its own energy"));
+    non_nasa_energy_counter = false;
+
+    // Two indoor units that ask for capacity make a multi split
+    test_process_data(frame(0x30, 0xd8, 0x40, {0, 0, 0, 0, 0, 0x1b, 0, 0x07}), target);
+    test_process_data(frame(0x31, 0xd8, 0x40, {0, 0, 0, 0, 0, 0x1b, 0, 0x07}), target);
+    assert(suggested("indoor units share one outdoor unit"));
+    non_nasa_power_split = NonNasaPowerSplit::Capacity;
+    assert(!suggested("indoor units share one outdoor unit"));
+    non_nasa_power_split = NonNasaPowerSplit::Off;
+}
+
 int main()
 {
+    test_suggestions();
     test_power_split();
     test_f3_alone();
     test_a5_over_f3();

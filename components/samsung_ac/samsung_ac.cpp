@@ -1,6 +1,7 @@
 #include "samsung_ac.h"
 #include "debug_mqtt.h"
 #include "protocol_nasa.h"
+#include "protocol_non_nasa.h"
 #include "util.h"
 #include "log.h"
 #include <vector>
@@ -80,6 +81,19 @@ namespace esphome
       {
         LOGC("  Other:   %s", knownOther.c_str());
       }
+      this->log_suggestions_();
+    }
+
+    void Samsung_AC::log_suggestions_()
+    {
+      const std::vector<std::string> suggestions = non_nasa_suggestions();
+      if (suggestions.empty())
+        return;
+      LOGC("Options this system could use (add them under samsung_ac:):");
+      for (const auto &suggestion : suggestions)
+      {
+        LOGC("  %s", suggestion.c_str());
+      }
     }
 
     void Samsung_AC::register_device(Samsung_AC_Device *device)
@@ -97,6 +111,7 @@ namespace esphome
     {
       LOGC("Samsung_AC:");
       LOG_PIN("  Flow Control Pin: ", this->flow_control_pin_);
+      this->log_suggestions_();
     }
 
     void Samsung_AC::publish_data(uint8_t id, std::vector<uint8_t> &&data) 

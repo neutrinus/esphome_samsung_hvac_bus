@@ -52,6 +52,8 @@ namespace esphome
       void update() override;
       void loop() override;
       void dump_config() override;
+      // Writes the options that the bus shows this system could use (non_nasa_suggestions)
+      void log_suggestions_();
 
       template <typename SensorType, typename ValueType>
       void update_device_sensor(const std::string &address, SensorType Samsung_AC_Device::*sensor_ptr, ValueType value)
