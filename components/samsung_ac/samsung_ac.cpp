@@ -86,6 +86,10 @@ namespace esphome
 
     void Samsung_AC::log_suggestions_()
     {
+      for (const auto &line : non_nasa_identification_report())
+      {
+        LOGC("%s", line.c_str());
+      }
       const std::vector<std::string> suggestions = non_nasa_suggestions();
       if (suggestions.empty())
         return;

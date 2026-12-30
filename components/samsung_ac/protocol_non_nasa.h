@@ -325,6 +325,10 @@ namespace esphome
         // bytes that Cmd28 carries. Empty when the code was never written (all ff).
         std::string non_nasa_option_code(const uint8_t *first_half, const uint8_t *second_half);
 
+        // What the units told about themselves so far, one line per unit, for the configuration
+        // report: the lines written when the values first arrive are soon out of the log.
+        std::vector<std::string> non_nasa_identification_report();
+
         // Options that are off although the bus shows that this system has what they need, one line
         // each with the line of YAML that turns the option on. Written to the log with the list of
         // discovered devices, so that a user who never read the documentation learns of them.
